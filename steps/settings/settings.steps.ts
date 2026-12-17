@@ -6,6 +6,7 @@ import {
   StoreSettingsSection,
 } from '../../pages/StoreSettingsPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { When, Then } = createBdd(test);
 
@@ -172,8 +173,7 @@ When(
 When(
   'the logged-in owner sends PATCH {string} to the recommendation API',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.patch(`${env.tenantBaseUrl}${apiPath}`, {
       headers: { 'x-csrf-token': csrf },
       data: { role: 'main' },
@@ -185,8 +185,7 @@ When(
 When(
   'the logged-in owner sends PUT {string} to the recommendation API',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.put(`${env.tenantBaseUrl}${apiPath}`, {
       headers: { 'x-csrf-token': csrf },
       data: { isFeatured: true, companionMenuItemIds: [] },

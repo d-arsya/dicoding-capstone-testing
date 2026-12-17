@@ -3,6 +3,7 @@ import { expect } from '@playwright/test';
 import { test } from '../../fixtures';
 import { InventoryPage, InventorySection } from '../../pages/InventoryPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { When, Then } = createBdd(test);
 
@@ -141,8 +142,7 @@ When(
 When(
   'the logged-in owner attempts POST {string} on the inventory API',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.post(`${env.tenantBaseUrl}${apiPath}`, {
       headers: { 'x-csrf-token': csrf },
       data: {},

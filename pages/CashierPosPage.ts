@@ -116,25 +116,41 @@ export class CashierPosPage {
       .first();
     await expect(confirmBtn).toBeVisible({ timeout: 15_000 });
     await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
+    const confirmResponsePromise = this.page.waitForResponse(
+      (res) => res.url().includes('/confirm-cash') && res.request().method() === 'POST',
+    );
     await confirmBtn.click();
+    const confirmResponse = await confirmResponsePromise;
+    expect(confirmResponse.ok(), `confirm-cash API failed: HTTP ${confirmResponse.status()}`).toBe(
+      true,
+    );
     await expect(
       this.page.getByText(/perubahan pesanan tersimpan/i).first(),
-    )
-      .toBeVisible({ timeout: 10_000 })
-      .catch(() => undefined);
+    ).toBeVisible({ timeout: 10_000 });
   }
 
-  async transitionOrderToDelivered() {
+  async transitionOrderToDelivered(invoiceNumber?: string) {
+    await this.selectQueue('Sedang diproses');
+    if (invoiceNumber) {
+      await this.selectOrderByInvoice(invoiceNumber);
+    }
     for (const label of [
-      /mulai proses|proses/i,
-      /tandai siap disajikan|siap disajikan|siap/i,
-      /selesai|antar|delivered|serahkan/i,
+      /^tandai diproses$/i,
+      /^tandai siap disajikan$/i,
+      /^tandai selesai$/i,
     ]) {
       const btn = this.page.getByRole('button', { name: label }).first();
-      if (await btn.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await btn.click();
-        await this.page.waitForTimeout(400);
-      }
+      await expect(btn).toBeVisible({ timeout: 15_000 });
+      await expect(btn).toBeEnabled({ timeout: 10_000 });
+      const transitionResponsePromise = this.page.waitForResponse(
+        (res) => res.url().includes('/transition') && res.request().method() === 'POST',
+      );
+      await btn.click();
+      const transitionResponse = await transitionResponsePromise;
+      expect(
+        transitionResponse.ok(),
+        `transition API failed for ${label}: HTTP ${transitionResponse.status()}`,
+      ).toBe(true);
     }
   }
 

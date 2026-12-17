@@ -3,6 +3,7 @@ import { createBdd } from 'playwright-bdd';
 import { test } from '../../fixtures';
 import { StaffPage } from '../../pages/StaffPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { When, Then } = createBdd(test);
 
@@ -124,8 +125,7 @@ Then(
 When(
   'the logged-in cashier attempts to create a staff account with role {string}',
   async ({ cashierPage, scenarioState }, role: string) => {
-    const cookies = await cashierPage.context().cookies();
-    const csrf = cookies.find((cookie) => cookie.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(cashierPage);
     const res = await cashierPage.request.post(`${env.tenantBaseUrl}/api/v1/staff`, {
       headers: { 'x-csrf-token': csrf },
       data: {
@@ -143,8 +143,7 @@ When(
 When(
   'the logged-in admin attempts to create a staff account with role {string}',
   async ({ adminPage, scenarioState }, role: string) => {
-    const cookies = await adminPage.context().cookies();
-    const csrf = cookies.find((cookie) => cookie.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(adminPage);
     const res = await adminPage.request.post(`${env.tenantBaseUrl}/api/v1/staff`, {
       headers: { 'x-csrf-token': csrf },
       data: {
@@ -162,8 +161,7 @@ When(
 When(
   'the logged-in owner attempts to create a staff account with role {string}',
   async ({ ownerPage, scenarioState }, role: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((cookie) => cookie.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.post(`${env.tenantBaseUrl}/api/v1/staff`, {
       headers: { 'x-csrf-token': csrf },
       data: {

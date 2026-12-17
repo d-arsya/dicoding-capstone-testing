@@ -4,6 +4,7 @@ import { test } from '../../fixtures';
 import { CustomerMenuPage } from '../../pages/CustomerMenuPage';
 import { OrderTrackingPage } from '../../pages/OrderTrackingPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -40,36 +41,30 @@ Given(
     const token = await resolveTableToken(adminPage);
     scenarioState.tableToken = token;
 
-    const tableRes = await request
-      .get(`${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(token)}`)
-      .catch(() => null);
-    if (!tableRes || !tableRes.ok()) return;
+    const tableRes = await request.get(
+      env.publicBaseUrl + '/api/v1/public/tables/' + encodeURIComponent(token),
+    );
+    expect(tableRes.ok(), 'table fixture lookup must succeed').toBe(true);
 
     const tableInfo = (await tableRes.json()) as {
       data?: { code?: string; tableCode?: string };
     };
     const tableCode = tableInfo.data?.code ?? tableInfo.data?.tableCode;
-    if (!tableCode) return;
+    expect(tableCode, 'table fixture must expose its code').toBeTruthy();
 
-    const queueRes = await cashierPage.request
-      .get(`${env.tenantBaseUrl}/api/v1/orders?limit=50`)
-      .catch(() => null);
-    if (!queueRes || !queueRes.ok()) return;
+    const queueRes = await cashierPage.request.get(env.tenantBaseUrl + '/api/v1/orders?limit=50');
+    expect(queueRes.ok(), 'cashier cleanup queue lookup must succeed').toBe(true);
 
     const queueBody = (await queueRes.json()) as {
       data?:
         | Array<{ id: string; tableCode?: string; status?: string }>
-        | { items?: Array<{ id: string; tableCode?: string; status?: string }> };
+        | {
+            items?: Array<{ id: string; tableCode?: string; status?: string }>;
+          };
     };
-    const list = Array.isArray(queueBody.data)
-      ? queueBody.data
-      : (queueBody.data?.items ?? []);
+    const list = Array.isArray(queueBody.data) ? queueBody.data : (queueBody.data?.items ?? []);
     const stalePendingIds = list
-      .filter(
-        (o) =>
-          o.tableCode === tableCode &&
-          (!o.status || o.status === 'pending_payment'),
-      )
+      .filter((o) => o.tableCode === tableCode && (!o.status || o.status === 'pending_payment'))
       .map((o) => o.id);
     if (stalePendingIds.length > 0) {
       await voidOrdersCleanup(cashierPage, stalePendingIds);
@@ -159,17 +154,28 @@ Then(
   },
 );
 
-When(
-  'the customer clicks refresh status on the order tracking page',
-  async ({ page }) => {
-    const refreshBtn = page
-      .getByRole('button', { name: /perbarui sekarang/i })
-      .first();
-    if (await refreshBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      await refreshBtn.click();
-    }
-  },
-);
+When('the customer clicks refresh status on the order tracking page', async ({ page }) => {
+  const refreshBtn = page.getByRole('button', { name: /perbarui sekarang/i }).first();
+  await expect(refreshBtn).toBeVisible({ timeout: 10_000 });
+  await expect(refreshBtn).toBeEnabled();
+  const token = /\/orders\/([^/?#]+)/.exec(new URL(page.url()).pathname)?.[1];
+  expect(token, 'tracking page must contain the same order token').toBeTruthy();
+  const responsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname === '/api/v1/public/orders/' + token,
+  );
+  await refreshBtn.click();
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  const body = (await response.json()) as {
+    data?: { invoiceNumber?: string; status?: string };
+  };
+  expect(body.data?.invoiceNumber).toBeTruthy();
+  expect(body.data?.status).toBeTruthy();
+  await expect(page.getByText(body.data!.invoiceNumber!).first()).toBeVisible();
+  await expect(refreshBtn).toBeEnabled();
+});
 
 Then(
   'the customer is redirected to the order tracking page with pending cash instructions',
@@ -302,20 +308,19 @@ async function findSimpleAvailableMenuItemId(
 }
 
 async function ensureCashierShiftOpenApi(cashierPage: import('@playwright/test').Page) {
-  const cookies = await cashierPage.context().cookies();
-  const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
-  const currentRes = await cashierPage.request.get(
-    `${env.tenantBaseUrl}/api/v1/shifts/current`,
-  );
+  const csrf = await fetchCsrfToken(cashierPage);
+  const currentRes = await cashierPage.request.get(env.tenantBaseUrl + '/api/v1/shifts/current');
+  expect(currentRes.ok(), 'current shift lookup must succeed for cleanup').toBe(true);
   const currentBody = (await currentRes.json()) as { data?: { shift?: unknown } };
   if (!currentBody.data?.shift) {
-    await cashierPage.request.post(`${env.tenantBaseUrl}/api/v1/shifts`, {
+    const openRes = await cashierPage.request.post(env.tenantBaseUrl + '/api/v1/shifts', {
       headers: {
         'x-csrf-token': csrf,
         'idempotency-key': randomUUID(),
       },
       data: { openingCash: 200000 },
     });
+    expect(openRes.ok(), 'opening a cleanup shift must succeed').toBe(true);
   }
   return csrf;
 }
@@ -327,17 +332,45 @@ async function voidOrdersCleanup(
   if (!orderIds.length) return;
   const csrf = await ensureCashierShiftOpenApi(cashierPage);
   for (const id of orderIds) {
-    await cashierPage.request
-      .post(`${env.tenantBaseUrl}/api/v1/orders/${id}/void`, {
+    const response = await cashierPage.request.post(
+      env.tenantBaseUrl + '/api/v1/orders/' + encodeURIComponent(id) + '/void',
+      {
         headers: {
           'x-csrf-token': csrf,
           'x-action-pin': env.ownerPin,
           'idempotency-key': randomUUID(),
         },
         data: { reason: 'E2E automated cleanup' },
-      })
-      .catch(() => undefined);
+      },
+    );
+    expect(response.ok(), 'cleanup void must succeed for order ' + id).toBe(true);
   }
+}
+
+async function runWithCleanup(
+  action: () => Promise<void>,
+  cleanup: () => Promise<void>,
+) {
+  let originalError: unknown;
+  let actionFailed = false;
+  try {
+    await action();
+  } catch (error) {
+    originalError = error;
+    actionFailed = true;
+  }
+  try {
+    await cleanup();
+  } catch (cleanupError) {
+    if (actionFailed) {
+      throw new AggregateError(
+        [originalError, cleanupError],
+        'Scenario and order cleanup both failed',
+      );
+    }
+    throw cleanupError;
+  }
+  if (actionFailed) throw originalError;
 }
 
 When(
@@ -436,27 +469,31 @@ When(
       customerPhone: string;
       firstOrderId: string;
     };
-    try {
-      const conflictRes = await request.post(
-        `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(scenarioState.tableToken!)}/orders`,
-        {
-          headers: { 'idempotency-key': saved.idemKey },
-          data: {
-            customerName: 'Tampered Different Name',
-            customerPhone: saved.customerPhone,
-            paymentMethod: 'cash',
-            items: [{ menuItemId: saved.menuItemId, quantity: 1, optionChoiceIds: [] }],
+    await runWithCleanup(
+      async () => {
+        const conflictRes = await request.post(
+          `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(scenarioState.tableToken!)}/orders`,
+          {
+            headers: { 'idempotency-key': saved.idemKey },
+            data: {
+              customerName: 'Tampered Different Name',
+              customerPhone: saved.customerPhone,
+              paymentMethod: 'cash',
+              items: [
+                {
+                  menuItemId: saved.menuItemId,
+                  quantity: 1,
+                  optionChoiceIds: [],
+                },
+              ],
+            },
           },
-        },
-      );
-      scenarioState.lastResponseStatus = conflictRes.status();
-      scenarioState.lastResponseBody = (await conflictRes.json()) as Record<
-        string,
-        unknown
-      >;
-    } finally {
-      await voidOrdersCleanup(cashierPage, [saved.firstOrderId]);
-    }
+        );
+        scenarioState.lastResponseStatus = conflictRes.status();
+        scenarioState.lastResponseBody = (await conflictRes.json()) as Record<string, unknown>;
+      },
+      () => voidOrdersCleanup(cashierPage, [saved.firstOrderId]),
+    );
   },
 );
 
@@ -532,10 +569,7 @@ When(
 When(
   'a client creates a pending cash order and posts a forged Midtrans webhook for that order ID',
   async ({ request, cashierPage, scenarioState }) => {
-    const menuItemId = await findSimpleAvailableMenuItemId(
-      request,
-      scenarioState.tableToken!,
-    );
+    const menuItemId = await findSimpleAvailableMenuItemId(request, scenarioState.tableToken!);
     const createRes = await request.post(
       `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(scenarioState.tableToken!)}/orders`,
       {
@@ -552,10 +586,9 @@ When(
     const created = (await createRes.json()) as { data: { id: string } };
     const orderId = created.data.id;
 
-    try {
-      const webhookRes = await request.post(
-        `${env.publicBaseUrl}/api/v1/webhooks/midtrans`,
-        {
+    await runWithCleanup(
+      async () => {
+        const webhookRes = await request.post(`${env.publicBaseUrl}/api/v1/webhooks/midtrans`, {
           data: {
             order_id: orderId,
             status_code: '200',
@@ -565,16 +598,12 @@ When(
             transaction_id: randomUUID(),
             payment_type: 'qris',
           },
-        },
-      );
-      scenarioState.lastResponseStatus = webhookRes.status();
-      scenarioState.lastResponseBody = (await webhookRes.json()) as Record<
-        string,
-        unknown
-      >;
-    } finally {
-      await voidOrdersCleanup(cashierPage, [orderId]);
-    }
+        });
+        scenarioState.lastResponseStatus = webhookRes.status();
+        scenarioState.lastResponseBody = (await webhookRes.json()) as Record<string, unknown>;
+      },
+      () => voidOrdersCleanup(cashierPage, [orderId]),
+    );
   },
 );
 
@@ -590,73 +619,72 @@ When(
     const catalogRes = await request.get(
       `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(tableToken)}`,
     );
+    expect(catalogRes.ok(), 'anti-spam table lookup must succeed').toBe(true);
     const tableInfo = (await catalogRes.json()) as {
       data?: { code?: string; tableCode?: string };
     };
     const tableCode = tableInfo.data?.code ?? tableInfo.data?.tableCode;
+    expect(tableCode, 'anti-spam table fixture must expose its code').toBeTruthy();
     if (tableCode) {
-      const queueRes = await cashierPage.request.get(
-        `${env.tenantBaseUrl}/api/v1/orders?limit=50`,
-      );
-      if (queueRes.ok()) {
+      const queueRes = await cashierPage.request.get(`${env.tenantBaseUrl}/api/v1/orders?limit=50`);
+      expect(queueRes.ok(), 'anti-spam cleanup queue lookup must succeed').toBe(true);
+      {
         const queueBody = (await queueRes.json()) as {
           data?:
             | Array<{ id: string; tableCode?: string; status?: string }>
-            | { items?: Array<{ id: string; tableCode?: string; status?: string }> };
+            | {
+                items?: Array<{
+                  id: string;
+                  tableCode?: string;
+                  status?: string;
+                }>;
+              };
         };
-        const list = Array.isArray(queueBody.data)
-          ? queueBody.data
-          : (queueBody.data?.items ?? []);
+        const list = Array.isArray(queueBody.data) ? queueBody.data : (queueBody.data?.items ?? []);
         const existingForTable = list
-          .filter(
-            (o) =>
-              o.tableCode === tableCode &&
-              (!o.status || o.status === 'pending_payment'),
-          )
+          .filter((o) => o.tableCode === tableCode && (!o.status || o.status === 'pending_payment'))
           .map((o) => o.id);
         await voidOrdersCleanup(cashierPage, existingForTable);
       }
     }
 
-    try {
-      for (let i = 1; i <= 3; i += 1) {
-        const res = await request.post(
+    await runWithCleanup(
+      async () => {
+        for (let i = 1; i <= 3; i += 1) {
+          const res = await request.post(
+            `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(tableToken)}/orders`,
+            {
+              headers: { 'idempotency-key': randomUUID() },
+              data: {
+                customerName: `AntiSpam ${i}`,
+                customerPhone: `+62816${Date.now().toString().slice(-7)}${i}`,
+                paymentMethod: 'cash',
+                items: [{ menuItemId, quantity: 1, optionChoiceIds: [] }],
+              },
+            },
+          );
+          expect(res.status()).toBe(201);
+          const body = (await res.json()) as { data: { id: string } };
+          createdIds.push(body.data.id);
+        }
+
+        const fourthRes = await request.post(
           `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(tableToken)}/orders`,
           {
             headers: { 'idempotency-key': randomUUID() },
             data: {
-              customerName: `AntiSpam ${i}`,
-              customerPhone: `+62816${Date.now().toString().slice(-7)}${i}`,
+              customerName: 'AntiSpam 4th Blocked',
+              customerPhone: `+62816${Date.now().toString().slice(-7)}4`,
               paymentMethod: 'cash',
               items: [{ menuItemId, quantity: 1, optionChoiceIds: [] }],
             },
           },
         );
-        expect(res.status()).toBe(201);
-        const body = (await res.json()) as { data: { id: string } };
-        createdIds.push(body.data.id);
-      }
-
-      const fourthRes = await request.post(
-        `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(tableToken)}/orders`,
-        {
-          headers: { 'idempotency-key': randomUUID() },
-          data: {
-            customerName: 'AntiSpam 4th Blocked',
-            customerPhone: `+62816${Date.now().toString().slice(-7)}4`,
-            paymentMethod: 'cash',
-            items: [{ menuItemId, quantity: 1, optionChoiceIds: [] }],
-          },
-        },
-      );
-      scenarioState.lastResponseStatus = fourthRes.status();
-      scenarioState.lastResponseBody = (await fourthRes.json()) as Record<
-        string,
-        unknown
-      >;
-    } finally {
-      await voidOrdersCleanup(cashierPage, createdIds);
-    }
+        scenarioState.lastResponseStatus = fourthRes.status();
+        scenarioState.lastResponseBody = (await fourthRes.json()) as Record<string, unknown>;
+      },
+      () => voidOrdersCleanup(cashierPage, createdIds),
+    );
   },
 );
 

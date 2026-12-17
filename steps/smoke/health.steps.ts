@@ -67,8 +67,23 @@ When(
     const publicRes = await request.get(`${env.publicBaseUrl}${apiPath}`);
     const tenantRes = await request.get(`${env.tenantBaseUrl}${apiPath}`);
     const platformRes = await request.get(`${env.platformBaseUrl}${apiPath}`);
-    const unknownOrigin = new URL(env.tenantBaseUrl);
-    unknownOrigin.hostname = 'unknown-resto.tumbass.localhost';
+    const unknownBaseUrl = process.env.UNKNOWN_BASE_URL?.trim();
+    const unknownOrigin = new URL(unknownBaseUrl || env.tenantBaseUrl);
+    if (unknownBaseUrl) {
+      expect(unknownOrigin.protocol, 'staging unknown host must use HTTPS').toBe('https:');
+      expect(unknownOrigin.pathname, 'unknown URL must be an origin').toBe('/');
+      expect(unknownOrigin.search).toBe('');
+      expect(unknownOrigin.hash).toBe('');
+      expect(unknownOrigin.username).toBe('');
+      expect(unknownOrigin.password).toBe('');
+    } else {
+      unknownOrigin.hostname = 'unknown-resto.tumbass.localhost';
+    }
+    expect(
+      [env.publicBaseUrl, env.tenantBaseUrl, env.platformBaseUrl].map(
+        (baseUrl) => new URL(baseUrl).host,
+      ),
+    ).not.toContain(unknownOrigin.host);
     const unknownRes = await request.get(`${unknownOrigin.origin}${apiPath}`);
 
     scenarioState.lastResponseBody = {

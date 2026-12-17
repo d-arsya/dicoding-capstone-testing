@@ -1,10 +1,12 @@
 import { createBdd } from 'playwright-bdd';
 import { expect } from '@playwright/test';
+import { randomUUID } from 'crypto';
 import { test } from '../../fixtures';
 import { CashierPosPage } from '../../pages/CashierPosPage';
 import { CustomerMenuPage } from '../../pages/CustomerMenuPage';
 import { OrderTrackingPage } from '../../pages/OrderTrackingPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -126,7 +128,9 @@ When(
   'the cashier confirms cash payment for the latest pending order',
   async ({ cashierPage, scenarioState }) => {
     const pos = new CashierPosPage(cashierPage);
-    await pos.goto();
+    if (!/\/cashier(?:\?|$)/.test(cashierPage.url())) {
+      await pos.goto();
+    }
     await pos.ensureShiftOpen();
     await pos.confirmCashForLatestOrder(scenarioState.invoiceNumber);
   },
@@ -134,9 +138,9 @@ When(
 
 When(
   'the cashier advances the order through fulfillment statuses',
-  async ({ cashierPage }) => {
+  async ({ cashierPage, scenarioState }) => {
     const pos = new CashierPosPage(cashierPage);
-    await pos.transitionOrderToDelivered();
+    await pos.transitionOrderToDelivered(scenarioState.invoiceNumber);
   },
 );
 
@@ -145,9 +149,7 @@ Then(
   async ({ page, scenarioState }) => {
     const tracking = new OrderTrackingPage(page);
     await tracking.goto(scenarioState.orderToken!);
-    await tracking.expectStatusVisible(
-      /pembayaran diterima|dibayar|diproses|siap|selesai|diantar/i,
-    );
+    await tracking.expectStatusVisible(/pesanan selesai/i);
   },
 );
 
@@ -214,21 +216,25 @@ When(
 
 When(
   'the cashier adds a menu item in the additional order modal and submits',
-  async ({ cashierPage }) => {
+  async ({ cashierPage, scenarioState }) => {
     const pos = new CashierPosPage(cashierPage);
     await pos.addFirstMenuInAdditionalModal();
+    const responsePromise = cashierPage.waitForResponse(
+      (res) => res.url().includes('/additional-orders') && res.request().method() === 'POST',
+    );
     await pos.submitAdditionalOrder();
+    const res = await responsePromise;
+    expect(res.status(), `POST /additional-orders returned HTTP ${res.status()}`).toBe(201);
+    scenarioState.lastResponseStatus = res.status();
   },
 );
 
 Then(
   'the additional order invoice is created successfully',
-  async ({ cashierPage }) => {
+  async ({ cashierPage, scenarioState }) => {
+    expect(scenarioState.lastResponseStatus).toBe(201);
     await expect(
-      cashierPage
-        .getByText(/pesanan tambahan|invoice baru|berhasil/i)
-        .or(cashierPage.locator('[data-sonner-toast]'))
-        .first(),
+      cashierPage.getByText(/invoice tambahan berhasil dibuat/i).first(),
     ).toBeVisible({ timeout: 10_000 });
   },
 );
@@ -241,41 +247,62 @@ Then(
   },
 );
 
-When(
-  'the cashier opens the receipt for the paid order',
-  async ({ cashierPage, scenarioState }) => {
-    const pos = new CashierPosPage(cashierPage);
-    await pos.selectQueue('Sedang diproses');
-    if (scenarioState.invoiceNumber) {
-      const target = cashierPage
-        .getByRole('button', { name: new RegExp(scenarioState.invoiceNumber) })
-        .first();
-      if (await target.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await target.click();
-      }
-    }
-    const popup = await pos.openReceiptPopup();
-    scenarioState.lastResponseBody = { receiptUrl: popup.url() };
-    await expect(popup.getByText(/terima kasih/i)).toBeVisible({
-      timeout: 15_000,
-    });
-    await expect(popup.getByText(/\b\d{8}-\d{4}\b/).first()).toBeVisible({
-      timeout: 10_000,
-    });
-    await popup.close();
-  },
-);
+When('the cashier opens the receipt for the paid order', async ({ cashierPage, scenarioState }) => {
+  const pos = new CashierPosPage(cashierPage);
+  expect(scenarioState.invoiceNumber, 'scenario invoice is required').toBeTruthy();
+  await pos.selectQueue('Sedang diproses');
+  await pos.selectOrderByInvoice(scenarioState.invoiceNumber!);
+  const popup = await pos.openReceiptPopup();
+  const match = /\/receipt\/([^/?#]+)/.exec(new URL(popup.url()).pathname);
+  expect(match?.[1], 'receipt URL must identify an order').toBeTruthy();
+  const receiptRes = await cashierPage.request.get(
+    env.tenantBaseUrl +
+      '/api/v1/orders/' +
+      encodeURIComponent(decodeURIComponent(match![1])) +
+      '/receipt',
+  );
+  expect(receiptRes.status()).toBe(200);
+  const receiptBody = (await receiptRes.json()) as {
+    data?: {
+      invoiceNumber?: string;
+      grandTotal?: number;
+      restaurantName?: string;
+    };
+  };
+  expect(receiptBody.data?.invoiceNumber).toBe(scenarioState.invoiceNumber);
+  expect(receiptBody.data?.grandTotal).toEqual(expect.any(Number));
+  expect(receiptBody.data?.restaurantName).toBeTruthy();
+  const amount = new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(receiptBody.data!.grandTotal!);
+  await expect(popup.getByText(scenarioState.invoiceNumber!, { exact: true })).toBeVisible();
+  await expect(
+    popup.getByRole('heading', { name: receiptBody.data!.restaurantName }),
+  ).toBeVisible();
+  await expect(
+    popup.getByText('Total', { exact: true }).locator('..').getByText(amount, { exact: true }),
+  ).toBeVisible();
+  await expect(popup.getByText(/terima kasih/i)).toBeVisible({
+    timeout: 15_000,
+  });
+  scenarioState.lastResponseBody = {
+    receiptUrl: popup.url(),
+    receiptInvoiceNumber: receiptBody.data!.invoiceNumber,
+    receiptGrandTotal: receiptBody.data!.grandTotal,
+  };
+  await popup.close();
+});
 
 Then(
   'the receipt page displays the restaurant details, invoice number, and thank you note',
   async ({ scenarioState }) => {
-    expect(String(scenarioState.lastResponseBody?.receiptUrl ?? '')).toMatch(
-      /\/receipt\//,
-    );
+    expect(String(scenarioState.lastResponseBody?.receiptUrl ?? '')).toMatch(/\/receipt\//);
+    expect(scenarioState.lastResponseBody?.receiptInvoiceNumber).toBe(scenarioState.invoiceNumber);
+    expect(scenarioState.lastResponseBody?.receiptGrandTotal).toEqual(expect.any(Number));
   },
 );
-
-import { randomUUID } from 'crypto';
 
 When(
   'the cashier creates an additional order with {string} payment method',
@@ -283,32 +310,23 @@ When(
     const pos = new CashierPosPage(cashierPage);
     await pos.openAdditionalOrderModal();
     const dialog = cashierPage.getByRole('dialog');
-    const trigger = dialog.getByRole('combobox', { name: /metode pembayaran/i });
+    const trigger = dialog.getByRole('combobox', {
+      name: /metode pembayaran/i,
+    });
     await expect(trigger).toBeVisible({ timeout: 10_000 });
     await trigger.click();
 
-    const option = cashierPage
-      .getByRole('option', { name: new RegExp(method, 'i') })
-      .first();
+    const option = cashierPage.getByRole('option', { name: new RegExp(method, 'i') }).first();
     await expect(option).toBeVisible({ timeout: 10_000 });
 
-    const isDisabled =
-      (await option.getAttribute('aria-disabled')) === 'true' ||
-      (await option.getAttribute('data-disabled')) !== null;
-
-    if (isDisabled) {
-      scenarioState.lastResponseBody = { qrisDisabledInUi: true };
-      await cashierPage.keyboard.press('Escape');
-      return;
-    }
-
+    await expect(option, 'QRIS must be configured for this settlement scenario').toBeEnabled();
+    expect(await option.getAttribute('aria-disabled')).not.toBe('true');
+    expect(await option.getAttribute('data-disabled')).toBeNull();
     await option.click();
     await pos.addFirstMenuInAdditionalModal();
 
     const responsePromise = cashierPage.waitForResponse(
-      (res) =>
-        res.url().includes('/additional-orders') &&
-        res.request().method() === 'POST',
+      (res) => res.url().includes('/additional-orders') && res.request().method() === 'POST',
     );
     await pos.submitAdditionalOrder();
     const res = await responsePromise;
@@ -318,76 +336,15 @@ When(
     };
     scenarioState.additionalOrderId = body.data?.id;
     scenarioState.additionalInvoiceNumber = body.data?.invoiceNumber;
+    expect(scenarioState.additionalOrderId).toBeTruthy();
+    expect(scenarioState.additionalInvoiceNumber).toBeTruthy();
   },
 );
 
 Then(
   'the cashier sees the manual QRIS payment panel for the additional order and settles it to paid',
   async ({ cashierPage, scenarioState }) => {
-    if (scenarioState.lastResponseBody?.qrisDisabledInUi) {
-      // When local S3/Midtrans QRIS is unconfigured, UI disables QRIS option; verify backend also enforces 503 QRIS_UNAVAILABLE
-      const cookies = await cashierPage.context().cookies();
-      const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
-      const queueRes = await cashierPage.request.get(
-        `${env.tenantBaseUrl}/api/v1/orders?limit=20`,
-      );
-      const queueJson = (await queueRes.json()) as {
-        data?:
-          | Array<{ id: string; invoiceNumber?: string; items?: Array<{ menuItemId: string }> }>
-          | { items?: Array<{ id: string; invoiceNumber?: string }> };
-      };
-      const orders = Array.isArray(queueJson.data)
-        ? queueJson.data
-        : (queueJson.data?.items ?? []);
-      const sourceOrder = orders.find(
-        (o) => o.invoiceNumber === scenarioState.invoiceNumber,
-      ) ?? orders[0];
-      expect(sourceOrder?.id).toBeTruthy();
-
-      const catRes = await cashierPage.request.get(
-        `${env.tenantBaseUrl}/api/v1/cashier/catalog`,
-      );
-      const catJson = (await catRes.json()) as {
-        data?: {
-          qris?: unknown;
-          categories?: Array<{
-            items?: Array<{
-              id: string;
-              effectiveAvailable?: boolean;
-              optionGroups?: Array<{ minSelections?: number }>;
-            }>;
-          }>;
-        };
-      };
-      expect(catJson.data?.qris).toBeNull();
-      const simpleMenu = (catJson.data?.categories ?? [])
-        .flatMap((c) => c.items ?? [])
-        .find(
-          (m) =>
-            (m.effectiveAvailable ?? true) &&
-            (m.optionGroups ?? []).every((g) => (g.minSelections ?? 0) === 0),
-        );
-      expect(simpleMenu?.id).toBeTruthy();
-
-      const apiRes = await cashierPage.request.post(
-        `${env.tenantBaseUrl}/api/v1/orders/${sourceOrder!.id}/additional-orders`,
-        {
-          headers: {
-            'x-csrf-token': csrf,
-            'idempotency-key': randomUUID(),
-          },
-          data: {
-            paymentMethod: 'qris',
-            items: [{ menuItemId: simpleMenu!.id, quantity: 1, optionChoiceIds: [] }],
-          },
-        },
-      );
-      expect(apiRes.status()).toBe(503);
-      const errBody = (await apiRes.json()) as { error?: { code?: string } };
-      expect(errBody.error?.code).toBe('QRIS_UNAVAILABLE');
-      return;
-    }
-
+    expect(scenarioState.additionalInvoiceNumber).toBeTruthy();
     const pos = new CashierPosPage(cashierPage);
     await pos.selectQueue('Menunggu pembayaran');
     await pos.selectOrderByInvoice(scenarioState.additionalInvoiceNumber!);
@@ -397,19 +354,17 @@ Then(
       name: /sudah diverifikasi di aplikasi merchant/i,
     });
     await expect(verifyBtn).toBeVisible({ timeout: 10_000 });
-    await cashierPage
-      .getByLabel(/saya sudah memverifikasi nominal/i)
-      .check();
+    await cashierPage.getByLabel(/saya sudah memverifikasi nominal/i).check();
     await verifyBtn.click();
-    await expect(
-      cashierPage.getByText(/pembayaran qris dikonfirmasi/i).first(),
-    ).toBeVisible({ timeout: 10_000 });
+    await expect(cashierPage.getByText(/pembayaran qris dikonfirmasi/i).first()).toBeVisible({
+      timeout: 10_000,
+    });
 
     await pos.selectQueue('Sedang diproses');
     await pos.selectOrderByInvoice(scenarioState.additionalInvoiceNumber!);
-    await expect(
-      cashierPage.getByRole('button', { name: /cetak struk/i }).first(),
-    ).toBeVisible({ timeout: 10_000 });
+    await expect(cashierPage.getByRole('button', { name: /cetak struk/i }).first()).toBeVisible({
+      timeout: 10_000,
+    });
   },
 );
 
@@ -440,8 +395,7 @@ When(
 When(
   'the logged-in owner sends POST {string} to the cashier API',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.post(`${env.tenantBaseUrl}${apiPath}`, {
       headers: {
         'x-csrf-token': csrf,
@@ -456,8 +410,7 @@ When(
 When(
   'the logged-in admin sends POST {string} to the cashier API',
   async ({ adminPage, scenarioState }, apiPath: string) => {
-    const cookies = await adminPage.context().cookies();
-    const csrf = cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(adminPage);
     const res = await adminPage.request.post(`${env.tenantBaseUrl}${apiPath}`, {
       headers: {
         'x-csrf-token': csrf,

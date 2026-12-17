@@ -52,14 +52,12 @@ Then(
   'the owner sees read-only sentiment controls without manual relabel mutation',
   async ({ ownerPage }) => {
     const firstCard = ownerPage.locator('main .cursor-pointer').first();
-    if (await firstCard.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await firstCard.click();
-      const reviews = new ReviewsDashboardPage(ownerPage);
-      await reviews.expectOwnerReadOnly();
-    } else {
-      await expect(
-        ownerPage.getByRole('button', { name: /simpan label/i }),
-      ).toHaveCount(0);
-    }
+    await expect(
+      firstCard,
+      'a review fixture is required to prove read-only detail controls',
+    ).toBeVisible({ timeout: 15_000 });
+    await firstCard.click();
+    const reviews = new ReviewsDashboardPage(ownerPage);
+    await reviews.expectOwnerReadOnly();
   },
 );

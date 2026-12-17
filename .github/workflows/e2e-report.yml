@@ -1,0 +1,229 @@
+name: Playwright E2E report
+
+# Variables: E2E_ALLOWED_HOSTS, PUBLIC_BASE_URL, TENANT_BASE_URL,
+# PLATFORM_BASE_URL, UNKNOWN_BASE_URL, API_BASE_URL, INVALID_EMAIL; optional SEEDED_TABLE_TOKEN.
+# AI_BASE_URL is also required for p0, full, and mobile (not auth).
+# Only full selects every current feature across desktop and mobile projects.
+# Secrets: OWNER_EMAIL, OWNER_PASSWORD, OWNER_PIN, ADMIN_EMAIL, ADMIN_PASSWORD,
+# CASHIER_EMAIL, CASHIER_PASSWORD, PLATFORM_ADMIN_EMAIL,
+# PLATFORM_ADMIN_PASSWORD, INVALID_PASSWORD. Use dedicated test accounts only.
+# Options:
+#   auth           -> 41 tests matching @auth (no AI/S3 dependency)
+#   staging-non-ai -> non-AI / non-S3 staging suite (excludes 22 tests requiring live AI/S3)
+#   p0             -> full @p0 suite (requires AI_BASE_URL + S3)
+#   full           -> all 214 tests desktop+mobile (requires AI_BASE_URL + S3)
+#   mobile         -> mobile viewport suite (requires AI_BASE_URL)
+# After this file reaches the default branch: Actions > Playwright E2E report > Run workflow,
+# or `gh workflow run e2e-report.yml -f suite=staging-non-ai`.
+# Re-run all/failed jobs from the run page to use the same workflow and test commit.
+# Download the playwright-* artifact from that run for the HTML report and traces.
+# Hosted or custom-domain reports need a separate publication and access decision.
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Suite on the dedicated non-production test environment'
+        type: choice
+        required: true
+        default: auth
+        options:
+          - auth
+          - staging-non-ai
+          - p0
+          - full
+          - mobile
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tumbass-e2e-report
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CI: 'true'
+      SUITE: ${{ inputs.suite }}
+      PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/html
+      PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
+      PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-report/results.json
+      # List only the dedicated test hosts, separated by commas.
+      E2E_ALLOWED_HOSTS: ${{ vars.E2E_ALLOWED_HOSTS }}
+      PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+      TENANT_BASE_URL: ${{ vars.TENANT_BASE_URL }}
+      PLATFORM_BASE_URL: ${{ vars.PLATFORM_BASE_URL }}
+      UNKNOWN_BASE_URL: ${{ vars.UNKNOWN_BASE_URL }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+      # Auth does not use AI; p0, full, and mobile include AI scenarios.
+      # This non-routable value prevents the test config's localhost fallback for auth.
+      AI_BASE_URL: ${{ vars.AI_BASE_URL || 'https://ai-not-configured.invalid' }}
+      SEEDED_TABLE_TOKEN: ${{ vars.SEEDED_TABLE_TOKEN }}
+      OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
+      OWNER_PASSWORD: ${{ secrets.OWNER_PASSWORD }}
+      OWNER_PIN: ${{ secrets.OWNER_PIN }}
+      ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+      ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+      CASHIER_EMAIL: ${{ secrets.CASHIER_EMAIL }}
+      CASHIER_PASSWORD: ${{ secrets.CASHIER_PASSWORD }}
+      PLATFORM_ADMIN_EMAIL: ${{ secrets.PLATFORM_ADMIN_EMAIL }}
+      PLATFORM_ADMIN_PASSWORD: ${{ secrets.PLATFORM_ADMIN_PASSWORD }}
+      INVALID_EMAIL: ${{ vars.INVALID_EMAIL }}
+      INVALID_PASSWORD: ${{ secrets.INVALID_PASSWORD }}
+    steps:
+      - name: Validate dedicated test configuration
+        run: |
+          node <<'NODE'
+          const required = [
+            'E2E_ALLOWED_HOSTS', 'PUBLIC_BASE_URL', 'TENANT_BASE_URL',
+            'PLATFORM_BASE_URL', 'API_BASE_URL', 'OWNER_EMAIL',
+            'OWNER_PASSWORD', 'OWNER_PIN', 'ADMIN_EMAIL', 'ADMIN_PASSWORD',
+            'CASHIER_EMAIL', 'CASHIER_PASSWORD', 'PLATFORM_ADMIN_EMAIL',
+            'PLATFORM_ADMIN_PASSWORD', 'INVALID_EMAIL', 'INVALID_PASSWORD',
+          ];
+          const suites = new Set(['auth', 'staging-non-ai', 'p0', 'full', 'mobile']);
+          const errors = [];
+          if (!suites.has(process.env.SUITE)) errors.push('Unsupported suite');
+          for (const key of required) {
+            if (!process.env[key]?.trim()) errors.push(`Missing ${key}`);
+          }
+          const aiDisabled = process.env.AI_BASE_URL === 'https://ai-not-configured.invalid';
+          if (process.env.SUITE !== 'auth' && process.env.SUITE !== 'staging-non-ai' && aiDisabled) {
+            errors.push('Missing AI_BASE_URL');
+          }
+          if ((process.env.SUITE === 'p0' || process.env.SUITE === 'full' || process.env.SUITE === 'staging-non-ai') &&
+              !process.env.UNKNOWN_BASE_URL?.trim()) {
+            errors.push('Missing UNKNOWN_BASE_URL');
+          }
+
+          const allowed = new Set((process.env.E2E_ALLOWED_HOSTS || '')
+            .split(',').map(host => host.trim().toLowerCase()).filter(Boolean));
+          const production = new Set([
+            'tumbass.my.id', 'www.tumbass.my.id', 'banyubening.tumbass.my.id',
+            'admin.tumbass.my.id', 'api.tumbass.my.id', 'ai.tumbass.my.id',
+          ]);
+          const urls = ['PUBLIC_BASE_URL', 'TENANT_BASE_URL', 'PLATFORM_BASE_URL', 'API_BASE_URL'];
+          if (process.env.UNKNOWN_BASE_URL?.trim()) urls.push('UNKNOWN_BASE_URL');
+          if (!aiDisabled) urls.push('AI_BASE_URL');
+          for (const key of urls) {
+            if (!process.env[key]) continue;
+            try {
+              const url = new URL(process.env[key]);
+              if (url.protocol !== 'https:' || url.username || url.password ||
+                  url.pathname !== '/' || url.search || url.hash ||
+                  production.has(url.hostname) || url.hostname === 'localhost' ||
+                  url.hostname.endsWith('.localhost') || url.hostname === '127.0.0.1' ||
+                  !allowed.has(url.hostname.toLowerCase())) {
+                errors.push(`${key} must be an HTTPS origin on E2E_ALLOWED_HOSTS`);
+              }
+            } catch {
+              errors.push(`${key} is not a valid URL`);
+            }
+          }
+          if (errors.length) {
+            for (const error of errors) console.error(`::error::${error}`);
+            process.exit(1);
+          }
+          NODE
+
+      - name: Checkout test repository
+        uses: actions/checkout@v4
+
+      - name: Clear previous test output
+        run: rm -rf playwright-report test-results
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium and OS dependencies
+        run: npx playwright install --with-deps chromium
+
+      - name: Generate Playwright-BDD specs
+        run: npm run generate
+
+      - name: Typecheck E2E TypeScript
+        run: npm run typecheck
+
+      - name: Run selected suite
+        run: |
+          NON_AI_EXCLUDE='Backend and AI services report healthy status|Customer AI Chatbot Assistant and Complaint Escalation|Restock panel and Owner Dashboard match the 7-day Forecast API|Menu Chatbot passes 10 catalog questions|Pre-LLM Intent Router classifies|triggers sentiment model reload from S3|Submitted review is scored by AI|Internal AI sentiment endpoint rejects|Cashier creates a QRIS additional order, inspects the manual QRIS panel|POST chat session with invalid table token|views tenant list and AI assistant usage|drills down into a tenant AI assistant usage detail page|AI assistant analytics|AI assistant analytics page'
+          case "$SUITE" in
+            auth) set -- --grep '@auth' ;;
+            staging-non-ai) set -- --grep-invert "$NON_AI_EXCLUDE" ;;
+            p0) set -- --grep '@p0' ;;
+            full) set -- ;;
+            mobile) set -- --project=chromium-mobile --grep '@mobile' ;;
+            *) exit 1 ;;
+          esac
+          npx playwright test --forbid-only --fail-on-flaky-tests --trace=retain-on-failure --reporter=list,html,json "$@"
+
+      - name: Verify executed results
+        if: always()
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const file = process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+          if (!fs.existsSync(file)) {
+            console.error('::error::No Playwright JSON results were produced');
+            process.exit(1);
+          }
+          const report = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const stats = report.stats || {};
+          let selected = 0;
+          let invalid = 0;
+          let suppressed = 0;
+          function check(suite) {
+            for (const spec of suite.specs || []) {
+              for (const test of spec.tests || []) {
+                selected++;
+                if (test.expectedStatus !== 'passed') suppressed++;
+                if (test.status !== 'expected' || test.results?.length !== 1 ||
+                    test.results[0]?.status !== 'passed') invalid++;
+              }
+            }
+            for (const child of suite.suites || []) check(child);
+          }
+          for (const suite of report.suites || []) check(suite);
+          const { expected = 0, skipped = 0, unexpected = 0, flaky = 0 } = stats;
+          fs.writeFileSync('playwright-report/provenance.json', JSON.stringify({
+            commit: process.env.GITHUB_SHA,
+            runId: process.env.GITHUB_RUN_ID,
+            runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+            suite: process.env.SUITE,
+            startTime: stats.startTime,
+            selected,
+            passed: expected,
+            skipped,
+            failed: unexpected,
+            flaky,
+            excludedExternalPrerequisites: process.env.SUITE === 'staging-non-ai'
+              ? ['ai-service-unavailable', 's3-and-manual-qris-unconfigured']
+              : [],
+          }, null, 2));
+          console.log(`Playwright: selected=${selected}, passed=${expected}, skipped=${skipped}, failed=${unexpected}, flaky=${flaky}, invalid-execution=${invalid}, expected-failure-or-skip=${suppressed}`);
+          if (!selected || expected !== selected || skipped || unexpected || flaky ||
+              invalid || suppressed || report.errors?.length) {
+            console.error('::error::Playwright results are incomplete or not clean');
+            process.exit(1);
+          }
+          NODE
+
+      - name: Upload Playwright evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 7

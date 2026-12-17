@@ -6,6 +6,7 @@ import { CashierPosPage } from '../../pages/CashierPosPage';
 import { CustomerMenuPage } from '../../pages/CustomerMenuPage';
 import { OrderTrackingPage } from '../../pages/OrderTrackingPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 import { writeEvidenceSection } from '../../support/evidence-writer';
 
 const { When, Then } = createBdd(test);
@@ -21,8 +22,25 @@ function addDaysIso(days: number): string {
 }
 
 async function getCsrf(page: Page): Promise<string> {
-  const cookies = await page.context().cookies();
-  return cookies.find((c) => c.name === 'csrf_token')?.value ?? '';
+  return fetchCsrfToken(page);
+}
+
+async function activeComplaints(cashierPage: Page) {
+  const response = await cashierPage.request.get(
+    `${env.tenantBaseUrl}/api/v1/cashier/complaints`,
+  );
+  expect(
+    response.ok(),
+    `Failed to list active complaints: HTTP ${response.status()}`,
+  ).toBe(true);
+  const body = (await response.json()) as {
+    data?: Array<{ id: string; tableName: string }> | {
+      items?: Array<{ id: string; tableName: string }>;
+    };
+  };
+  if (Array.isArray(body.data)) return body.data;
+  if (Array.isArray(body.data?.items)) return body.data.items;
+  throw new Error('Active complaints response is missing its items list');
 }
 
 async function ensureShiftOpenViaApi(cashierPage: Page): Promise<string> {
@@ -548,6 +566,7 @@ When(
       orderTax?: number;
     };
     const adminCsrf = await getCsrf(adminPage);
+    let stepError: unknown = null;
 
     try {
       const orderRes = await request.post(
@@ -588,14 +607,31 @@ When(
         },
       );
       expect(settleRes.ok()).toBe(true);
+    } catch (error) {
+      stepError = error;
+      throw error;
     } finally {
-      // Deactivate temporary evaluation menu item so demo catalog stays clean
-      await adminPage.request
-        .patch(`${env.tenantBaseUrl}/api/v1/menu-items/${state.menuItemId}`, {
-          headers: { 'x-csrf-token': adminCsrf },
-          data: { isActive: false, isAvailable: false },
-        })
-        .catch(() => undefined);
+      try {
+        const cleanup = await adminPage.request.patch(
+          `${env.tenantBaseUrl}/api/v1/menu-items/${state.menuItemId}`,
+          {
+            headers: { 'x-csrf-token': adminCsrf },
+            data: { isActive: false, isAvailable: false },
+          },
+        );
+        expect(
+          cleanup.ok(),
+          `Failed to deactivate evaluation menu ${state.menuItemId}: HTTP ${cleanup.status()}`,
+        ).toBe(true);
+      } catch (cleanupError) {
+        if (stepError !== null) {
+          throw new AggregateError(
+            [stepError, cleanupError],
+            'FEFO order step and evaluation menu cleanup both failed',
+          );
+        }
+        throw cleanupError;
+      }
     }
   },
 );
@@ -1196,6 +1232,16 @@ When(
   async ({ request, cashierPage, scenarioState }) => {
     test.setTimeout(120_000);
 
+    const tableResponse = await request.get(
+      `${env.publicBaseUrl}/api/v1/public/tables/${encodeURIComponent(scenarioState.tableToken!)}`,
+    );
+    expect(tableResponse.ok()).toBe(true);
+    const table = (await tableResponse.json()) as { data: { name: string } };
+    const initialComplaintIds = new Set(
+      (await activeComplaints(cashierPage)).map((complaint) => complaint.id),
+    );
+    const csrf = await getCsrf(cashierPage);
+
     const rows: Array<{
       sample: string;
       expectedIntent: string;
@@ -1207,48 +1253,62 @@ When(
       replySnippet: string;
     }> = [];
 
-    for (const item of INTENT_ROUTER_CASES) {
-      const turn = await sendSingleSessionChat(
-        request,
-        scenarioState.tableToken!,
-        item.sample,
-      );
-      rows.push({
-        sample: item.sample,
-        expectedIntent: item.expectedIntent,
-        actualIntent: String(turn.done.intent ?? ''),
-        expectedRoute: item.expectedRoute,
-        actualRoute: String(turn.done.route ?? ''),
-        confidence: turn.done.intentConfidence ?? null,
-        shortCircuit: Boolean(turn.done.shortCircuit),
-        replySnippet:
-          turn.replyText.replace(/\s+/g, ' ').slice(0, 120) +
-          (turn.replyText.length > 120 ? '…' : ''),
-      });
-    }
-
-    // Clean up any active complaint created by the complaint routing test
-    const csrf = await getCsrf(cashierPage);
-    const activeRes = await cashierPage.request.get(
-      `${env.tenantBaseUrl}/api/v1/cashier/complaints`,
-    );
-    if (activeRes.ok()) {
-      const activeJson = (await activeRes.json()) as {
-        data?: Array<{ id: string }> | { items?: Array<{ id: string }> };
-      };
-      const complaints = Array.isArray(activeJson.data)
-        ? activeJson.data
-        : (activeJson.data?.items ?? []);
-      for (const c of complaints) {
-        await cashierPage.request
-          .post(`${env.tenantBaseUrl}/api/v1/cashier/complaints/${c.id}/handle`, {
-            headers: { 'x-csrf-token': csrf },
-          })
-          .catch(() => undefined);
+    let stepError: unknown = null;
+    try {
+      for (const item of INTENT_ROUTER_CASES) {
+        const turn = await sendSingleSessionChat(
+          request,
+          scenarioState.tableToken!,
+          item.sample,
+        );
+        rows.push({
+          sample: item.sample,
+          expectedIntent: item.expectedIntent,
+          actualIntent: String(turn.done.intent ?? ''),
+          expectedRoute: item.expectedRoute,
+          actualRoute: String(turn.done.route ?? ''),
+          confidence: turn.done.intentConfidence ?? null,
+          shortCircuit: Boolean(turn.done.shortCircuit),
+          replySnippet:
+            turn.replyText.replace(/\s+/g, ' ').slice(0, 120) +
+            (turn.replyText.length > 120 ? '…' : ''),
+        });
+      }
+      scenarioState.lastResponseBody = { rows };
+    } catch (error) {
+      stepError = error;
+      throw error;
+    } finally {
+      try {
+        const createdForTable = (await activeComplaints(cashierPage)).filter(
+          (complaint) =>
+            !initialComplaintIds.has(complaint.id) &&
+            complaint.tableName === table.data.name,
+        );
+        expect(
+          createdForTable.length,
+          'More than one new complaint for the evaluation table; cleanup cannot identify the test complaint',
+        ).toBeLessThanOrEqual(1);
+        for (const complaint of createdForTable) {
+          const handled = await cashierPage.request.post(
+            `${env.tenantBaseUrl}/api/v1/cashier/complaints/${complaint.id}/handle`,
+            { headers: { 'x-csrf-token': csrf } },
+          );
+          expect(
+            handled.ok(),
+            `Failed to handle evaluation complaint ${complaint.id}: HTTP ${handled.status()}`,
+          ).toBe(true);
+        }
+      } catch (cleanupError) {
+        if (stepError !== null) {
+          throw new AggregateError(
+            [stepError, cleanupError],
+            'Intent routing step and complaint cleanup both failed',
+          );
+        }
+        throw cleanupError;
       }
     }
-
-    scenarioState.lastResponseBody = { rows };
   },
 );
 

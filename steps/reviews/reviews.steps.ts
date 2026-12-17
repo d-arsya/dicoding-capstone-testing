@@ -7,6 +7,7 @@ import { CustomerReviewPage } from '../../pages/CustomerReviewPage';
 import { OrderTrackingPage } from '../../pages/OrderTrackingPage';
 import { ReviewFilterLabel, ReviewsDashboardPage } from '../../pages/ReviewsDashboardPage';
 import { env } from '../../support/env';
+import { fetchCsrfToken } from '../../support/csrf.helper';
 
 const { Given, When, Then } = createBdd(test);
 
@@ -252,8 +253,7 @@ When(
 When(
   'the logged-in owner sends PATCH {string} with CSRF token',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((cookie) => cookie.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.patch(`${env.tenantBaseUrl}${apiPath}`, {
       headers: { 'x-csrf-token': csrf },
       data: { sentiment: 'neutral' },
@@ -265,8 +265,7 @@ When(
 When(
   'the logged-in owner sends POST {string} with CSRF token',
   async ({ ownerPage, scenarioState }, apiPath: string) => {
-    const cookies = await ownerPage.context().cookies();
-    const csrf = cookies.find((cookie) => cookie.name === 'csrf_token')?.value ?? '';
+    const csrf = await fetchCsrfToken(ownerPage);
     const res = await ownerPage.request.post(`${env.tenantBaseUrl}${apiPath}`, {
       headers: { 'x-csrf-token': csrf },
     });

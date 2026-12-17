@@ -87,7 +87,12 @@ Then(
   'the platform admin sees the cross-tenant AI assistant summary',
   async ({ platformPage }) => {
     await expect(
-      platformPage.getByText(/tenant dengan asisten aktif|percakapan/i).first(),
+      platformPage.getByRole('heading', {
+        name: /pemakaian asisten belum dapat dimuat/i,
+      }),
+    ).toHaveCount(0);
+    await expect(
+      platformPage.getByText('Tenant dengan asisten aktif', { exact: true }).first(),
     ).toBeVisible({ timeout: 10_000 });
   },
 );
