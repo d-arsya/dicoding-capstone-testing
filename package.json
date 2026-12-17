@@ -6,6 +6,7 @@
   "scripts": {
     "generate": "bddgen",
     "typecheck": "tsc --noEmit",
+    "test:report": "node --test tests/build-test-report.test.cjs",
     "test": "npm run generate && playwright test",
     "test:smoke": "npm run generate && playwright test --grep \"@smoke\"",
     "test:p0": "npm run generate && playwright test --grep \"@p0\"",

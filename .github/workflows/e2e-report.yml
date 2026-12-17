@@ -45,6 +45,8 @@ jobs:
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      pages_ready: ${{ steps.upload_pages.outcome == 'success' }}
     env:
       CI: 'true'
       SUITE: ${{ inputs.suite }}
@@ -75,6 +77,7 @@ jobs:
       INVALID_PASSWORD: ${{ secrets.INVALID_PASSWORD }}
     steps:
       - name: Validate dedicated test configuration
+        id: validate
         run: |
           node <<'NODE'
           const required = [
@@ -130,30 +133,41 @@ jobs:
           NODE
 
       - name: Checkout test repository
+        id: checkout
         uses: actions/checkout@v4
 
       - name: Clear previous test output
-        run: rm -rf playwright-report test-results
+        run: rm -rf playwright-report test-results .test-report
 
       - name: Set up Node.js
+        id: setup_node
         uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
 
       - name: Install dependencies
+        id: install
         run: npm ci
 
       - name: Install Chromium and OS dependencies
+        id: browsers
         run: npx playwright install --with-deps chromium
 
       - name: Generate Playwright-BDD specs
+        id: generate
         run: npm run generate
 
       - name: Typecheck E2E TypeScript
+        id: typecheck
         run: npm run typecheck
 
+      - name: Test public report builder
+        id: report_test
+        run: npm run test:report
+
       - name: Run selected suite
+        id: test
         run: |
           NON_AI_EXCLUDE='Backend and AI services report healthy status|Customer AI Chatbot Assistant and Complaint Escalation|Restock panel and Owner Dashboard match the 7-day Forecast API|Menu Chatbot passes 10 catalog questions|Pre-LLM Intent Router classifies|triggers sentiment model reload from S3|Submitted review is scored by AI|Internal AI sentiment endpoint rejects|Cashier creates a QRIS additional order, inspects the manual QRIS panel|POST chat session with invalid table token|views tenant list and AI assistant usage|drills down into a tenant AI assistant usage detail page|AI assistant analytics|AI assistant analytics page'
           case "$SUITE" in
@@ -167,6 +181,7 @@ jobs:
           npx playwright test --forbid-only --fail-on-flaky-tests --trace=retain-on-failure --reporter=list,html,json "$@"
 
       - name: Verify executed results
+        id: verify
         if: always()
         run: |
           node <<'NODE'
@@ -227,3 +242,51 @@ jobs:
             test-results/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Build public E2E report
+        id: report
+        if: always() && steps.checkout.outcome == 'success' && steps.setup_node.outcome == 'success'
+        env:
+          REPORT_TITLE: Tumbass E2E Tests
+          REPORT_SUBTITLE: Playwright + BDD Staging Verification Suite
+          REPORT_SCOPE_NOTE: Automated Playwright browser E2E against isolated Tumbass staging surfaces.
+          PAGES_URL: https://d-arsya.github.io/dicoding-capstone-testing/
+          FETCH_HISTORY: ${{ github.ref == 'refs/heads/main' }}
+          STEP_VALIDATE: ${{ steps.validate.outcome }}
+          STEP_GENERATE: ${{ steps.generate.outcome }}
+          STEP_TYPECHECK: ${{ steps.typecheck.outcome }}
+          STEP_TEST: ${{ steps.test.outcome }}
+          STEP_VERIFY: ${{ steps.verify.outcome }}
+        run: node scripts/build-test-report.cjs
+
+      - name: Upload public E2E report artifact
+        if: always() && steps.report.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-public-report-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}
+          path: .test-report/site/
+          retention-days: 14
+
+      - name: Upload GitHub Pages artifact
+        id: upload_pages
+        if: always() && steps.report.outcome == 'success' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: .test-report/site
+
+  deploy_pages:
+    name: Deploy GitHub Pages
+    needs: e2e
+    if: always() && needs.e2e.outputs.pages_ready == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

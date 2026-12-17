@@ -29,8 +29,13 @@ End-to-End test suite berbasis **Playwright** dan **playwright-bdd (Gherkin + Pa
 | `npm run test:reviews` | Jalankan seluruh E2E fitur Review & AI Sentiment (`@reviews`) |
 | `npm run test:platform` | Jalankan seluruh E2E Platform Admin & Platform Sentiment (`@platform`) |
 | `npm run test:mobile` | Jalankan skenario mobile viewport (`@mobile` pada project `chromium-mobile`) |
+| `npm run test:report` | Jalankan unit test generator laporan publik GitHub Pages (`scripts/build-test-report.cjs`) |
 | `npm test` | Jalankan seluruh test suite |
 | `npm run report` | Buka laporan HTML Playwright |
+
+## CI & GitHub Pages
+
+Workflow `.github/workflows/e2e-report.yml` berjalan melalui `workflow_dispatch` untuk suite `auth`, `staging-non-ai`, `p0`, `full`, dan `mobile` terhadap environment staging terisolasi, memvalidasi ketiadaan skipped/flaky/false-green, serta memublikasikan ringkasan publik teredaksi ke GitHub Pages di `https://d-arsya.github.io/dicoding-capstone-testing/`. Artifact mentah Playwright (`playwright-report/`, `test-results/`) tetap diunggah terpisah sebagai GitHub Actions artifact dan tidak dipublikasikan ke halaman statis publik.
 
 ## Struktur Direktori
 
