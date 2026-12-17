@@ -33,6 +33,9 @@ on:
           - p0
           - full
           - mobile
+  repository_dispatch:
+    types:
+      - staging-deployed
 
 permissions:
   contents: read
@@ -49,7 +52,7 @@ jobs:
       pages_ready: ${{ steps.upload_pages.outcome == 'success' }}
     env:
       CI: 'true'
-      SUITE: ${{ inputs.suite }}
+      SUITE: ${{ inputs.suite || github.event.client_payload.suite || 'staging-non-ai' }}
       PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/html
       PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-report/results.json
       PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-report/results.json
@@ -236,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}
+          name: playwright-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite || github.event.client_payload.suite || 'staging-non-ai' }}
           path: |
             playwright-report/
             test-results/
@@ -263,7 +266,7 @@ jobs:
         if: always() && steps.report.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-public-report-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite }}
+          name: e2e-public-report-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.suite || github.event.client_payload.suite || 'staging-non-ai' }}
           path: .test-report/site/
           retention-days: 14
 
