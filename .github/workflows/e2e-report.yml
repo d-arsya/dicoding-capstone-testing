@@ -250,8 +250,8 @@ jobs:
           REPORT_TITLE: Tumbass E2E Tests
           REPORT_SUBTITLE: Playwright + BDD Staging Verification Suite
           REPORT_SCOPE_NOTE: Automated Playwright browser E2E against isolated Tumbass staging surfaces.
-          PAGES_URL: https://d-arsya.github.io/dicoding-capstone-testing/
-          FETCH_HISTORY: ${{ github.ref == 'refs/heads/main' }}
+          PAGES_URL: ${{ (github.repository == 'd-arsya/dicoding-capstone-testing' || vars.ENABLE_PAGES_DEPLOY == 'true') && format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) || '' }}
+          FETCH_HISTORY: ${{ github.ref == 'refs/heads/main' && (github.repository == 'd-arsya/dicoding-capstone-testing' || vars.ENABLE_PAGES_DEPLOY == 'true') }}
           STEP_VALIDATE: ${{ steps.validate.outcome }}
           STEP_GENERATE: ${{ steps.generate.outcome }}
           STEP_TYPECHECK: ${{ steps.typecheck.outcome }}
@@ -269,7 +269,7 @@ jobs:
 
       - name: Upload GitHub Pages artifact
         id: upload_pages
-        if: always() && steps.report.outcome == 'success' && github.ref == 'refs/heads/main'
+        if: always() && steps.report.outcome == 'success' && github.ref == 'refs/heads/main' && (github.repository == 'd-arsya/dicoding-capstone-testing' || vars.ENABLE_PAGES_DEPLOY == 'true')
         uses: actions/upload-pages-artifact@v3
         with:
           path: .test-report/site
