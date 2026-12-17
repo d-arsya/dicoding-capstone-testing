@@ -9,7 +9,7 @@ name: Playwright E2E report
 # PLATFORM_ADMIN_PASSWORD, INVALID_PASSWORD. Use dedicated test accounts only.
 # Options:
 #   auth           -> 41 tests matching @auth (no AI/S3 dependency)
-#   staging-non-ai -> non-AI / non-S3 staging suite (excludes 22 tests requiring live AI/S3)
+#   staging-non-ai -> non-AI / non-S3 staging suite (excludes 23 tests requiring live AI/S3)
 #   p0             -> full @p0 suite (requires AI_BASE_URL + S3)
 #   full           -> all 214 tests desktop+mobile (requires AI_BASE_URL + S3)
 #   mobile         -> mobile viewport suite (requires AI_BASE_URL)
@@ -169,7 +169,7 @@ jobs:
       - name: Run selected suite
         id: test
         run: |
-          NON_AI_EXCLUDE='Backend and AI services report healthy status|Customer AI Chatbot Assistant and Complaint Escalation|Restock panel and Owner Dashboard match the 7-day Forecast API|Menu Chatbot passes 10 catalog questions|Pre-LLM Intent Router classifies|triggers sentiment model reload from S3|Submitted review is scored by AI|Internal AI sentiment endpoint rejects|Cashier creates a QRIS additional order, inspects the manual QRIS panel|POST chat session with invalid table token|views tenant list and AI assistant usage|drills down into a tenant AI assistant usage detail page|AI assistant analytics|AI assistant analytics page'
+          NON_AI_EXCLUDE='Backend and AI services report healthy status|Customer AI Chatbot Assistant and Complaint Escalation|Restock panel and Owner Dashboard match the 7-day Forecast API|Menu Chatbot passes 10 catalog questions|Pre-LLM Intent Router classifies|triggers sentiment model reload from S3|Submitted review is scored by AI|Internal AI sentiment endpoint rejects|Cashier creates a QRIS additional order, inspects the manual QRIS panel|POST chat session with invalid table token|views tenant list and AI assistant usage|drills down into a tenant AI assistant usage detail page|AI assistant analytics|AI assistant analytics page|Admin is forbidden from owner financial reports but allowed on assistant report'
           case "$SUITE" in
             auth) set -- --grep '@auth' ;;
             staging-non-ai) set -- --grep-invert "$NON_AI_EXCLUDE" ;;
